@@ -553,6 +553,26 @@ grep -i riched20 /proc/$pid/maps | head -1
 `-all`，外层传进来的会被覆盖，复制一份启动器脚本改掉那行即可。功能复测
 一律走 `wecom-win`。
 
+### 14.11 @ 提及 chip 的文字被上移一行、只露底部一行像素
+
+症状：群聊输入框里 @ 选人后，chip 背景位置正常，但 `@xxx` 文字整体上移约
+一行，只在 chip 上边缘露出一行像素；@ AI 机器人时那张卡片里的名字干脆
+看不见。输入 `@` 的过程中（还没从候选列表选人）文字是正常的，选中后才坏。
+
+根因：`paint.c` 的 `draw_paragraph()` 在画段落前把 DC 设成
+`SetTextAlign(hDC, TA_BASELINE)`。@ chip 是 OLE 对象，内部用 `TextOut`
+画自己的文字，默认按 `TA_TOP` 定位；继承 `TA_BASELINE` 后文字整体上移一个
+ascent（约 15px，正好一行），于是看起来“跑到上一行、只露最底一行”。
+
+修法（`richole.c` 的 `draw_ole()`）：调用 `IViewObject_Draw()` 前保存当前
+对齐方式并设为 `TA_TOP`，画完再恢复。
+
+同时 `run.c` 的 `ME_GetRunSizeCommon()` 对 graphics run 把 `*pDescent`
+一并置 0（原来只抬 `*pAscent`），避免行高比对象本身高出一截。
+
+**实测**（企业微信 5.0.13.6005，5.0.13.6005-23）：@ 普通同事和 @ AI 机器人
+两种 chip，文字都落在 chip 内正常显示。
+
 ## 15. 二级弹窗四周有一圈明显的白边：阴影窗口把内圈画成了不透明色
 
 **现象**：Assistant、Request for use 这类二级弹窗四周有 8px 宽的白框，看着

@@ -352,7 +352,7 @@
              ReleaseDC( 0, hdc );
              break;
          }
-@@ -2231,9 +2250,19 @@
+@@ -2287,9 +2306,19 @@
  static HRESULT paste_emf(ME_TextEditor *editor, FORMATETC *fmt, STGMEDIUM *med)
  {
      HRESULT hr;
@@ -373,7 +373,7 @@
      if (SUCCEEDED(hr))
      {
          ME_CommitUndo( editor );
-@@ -2245,6 +2274,276 @@
+@@ -2301,6 +2330,276 @@
      return hr;
  }
  
@@ -650,7 +650,7 @@
  static struct paste_format
  {
      FORMATETC fmt;
-@@ -2276,6 +2575,7 @@
+@@ -2332,6 +2631,7 @@
  
  static BOOL paste_special(ME_TextEditor *editor, UINT cf, REPASTESPECIAL *ps, BOOL check_only)
  {
@@ -658,7 +658,7 @@
      HRESULT hr;
      STGMEDIUM med;
      struct paste_format *format;
-@@ -2293,6 +2593,12 @@
+@@ -2349,6 +2649,12 @@
      if (ps && ps->dwAspect != DVASPECT_CONTENT)
          FIXME("Ignoring aspect %lx\n", ps->dwAspect);
  
@@ -671,7 +671,7 @@
      hr = OleGetClipboard( &data );
      if (hr != S_OK) return FALSE;
  
-@@ -2318,6 +2624,29 @@
+@@ -2374,6 +2680,29 @@
  done:
      IDataObject_Release( data );
  
@@ -701,7 +701,7 @@
      return hr == S_OK;
  }
  
-@@ -2903,26 +3232,102 @@
+@@ -2959,26 +3288,102 @@
      return sel_type;
  }
  
@@ -813,7 +813,7 @@
  }
  
  ME_TextEditor *ME_MakeEditor(ITextHost *texthost, BOOL bEmulateVersion10)
-@@ -3937,6 +4342,7 @@
+@@ -4011,6 +4416,7 @@
      link_notify( editor, msg, wParam, lParam );
      goto do_default;
    case WM_CONTEXTMENU:
@@ -832,27 +832,7 @@
  void release_typelib(void);
 --- a/dlls/riched20/richole.c
 +++ b/dlls/riched20/richole.c
-@@ -1375,6 +1375,19 @@
- 
-     if (reo->cbStruct < sizeof(*reo)) return STG_E_INVALIDPARAMETER;
- 
-+    {
-+        CLSID user_clsid;
-+        HRESULT user_hr = E_FAIL;
-+
-+        if (reo->poleobj)
-+            user_hr = IOleObject_GetUserClassID( reo->poleobj, &user_clsid );
-+        TRACE("InsertObject clsid %s userclsid %s (hr %#lx) cp %ld flags %#lx user %#lx size %ldx%ld obj %p site %p stg %p\n",
-+              debugstr_guid(&reo->clsid),
-+              SUCCEEDED(user_hr) ? debugstr_guid(&user_clsid) : "-", user_hr,
-+              reo->cp, reo->dwFlags, reo->dwUser, reo->sizel.cx, reo->sizel.cy,
-+              reo->poleobj, reo->polesite, reo->pstg);
-+    }
-+
-     hr = editor_insert_oleobj(services->editor, reo);
-     if (hr != S_OK)
-         return hr;
-@@ -5713,8 +5726,14 @@
+@@ -5714,8 +5714,14 @@
    DIBSECTION    dibsect;
    ENHMETAHEADER emh;
  
@@ -869,7 +849,7 @@
  
    if (run->reobj->obj.sizel.cx != 0 || run->reobj->obj.sizel.cy != 0)
    {
-@@ -5796,10 +5815,7 @@
+@@ -5797,10 +5803,7 @@
    HBITMAP       old_bm;
    RECT          rc;
  
@@ -881,6 +861,41 @@
  
    if (SUCCEEDED(IOleObject_QueryInterface(run->reobj->obj.poleobj, &IID_IViewObject, (void**)&ivo)))
    {
+@@ -5819,12 +5822,15 @@
+     bounds.right = x + sz.cx;
+     bounds.bottom = y;
+ 
+-    hr = IViewObject_Draw(ivo, DVASPECT_CONTENT, -1, 0, 0, 0, c->hDC, &bounds, NULL, NULL, 0);
++    {
++      UINT oldalign = SetTextAlign( c->hDC, TA_TOP );
++      hr = IViewObject_Draw(ivo, DVASPECT_CONTENT, -1, 0, 0, 0, c->hDC, &bounds, NULL, NULL, 0);
++      SetTextAlign( c->hDC, oldalign );
++    }
+     if (FAILED(hr))
+     {
+       WARN("failed to draw object: %#08lx\n", hr);
+     }
+-
+     IViewObject_Release(ivo);
+     return;
+   }
+--- a/dlls/riched20/run.c
++++ b/dlls/riched20/run.c
+@@ -737,8 +737,13 @@
+   {
+     ME_GetOLEObjectSize(c, run, &size);
+     if (size.cy > *pAscent)
++    {
++      /* An inline OLE object is baseline aligned: its whole height belongs
++       * above the baseline. Keeping the font descent on top of the object
++       * height would make the row taller than the object. */
+       *pAscent = size.cy;
+-    /* descent is unchanged */
++      *pDescent = 0;
++    }
+     return size;
+   }
+   return size;
 --- a/dlls/riched20/undo.c
 +++ b/dlls/riched20/undo.c
 @@ -355,9 +355,13 @@
