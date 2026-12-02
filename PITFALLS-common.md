@@ -696,3 +696,52 @@ xfwm4 会把 client 的 shape 复制到 frame 上，于是 `802` 之外的部分
 `xprop WM_NORMAL_HINTS` 出现 `minimum size: 986 by 1`；用 shape 工具把
 mask 改成 `900x700` 会被拉回整窗，改成 `1100x773` 会在停手后把窗口长到
 `1100`；拖动期间日志里不应出现 `grown`。
+
+## 19. 托盘右键菜单底部有一条硬黑边：菜单阴影顶部对齐，内圈不透明带露在菜单下方
+
+**现象**：右键企业微信托盘图标，菜单底部紧贴一条约 4px 的硬黑边，黑边下面
+才是柔和阴影。菜单文字、hover、点击都正常，只有下沿多出一条不自然的深色带。
+
+**现场**（企业微信 5.0.13.6005，2026-12-01）：
+
+```text
+menu   0x04e001f9  144x97  @ (1634,27)  WM_NAME=menu  DIALOG  transient_for=main
+shadow 0x04e001fc  156x109 @ (1628,27)  depth=32      transient_for=menu
+dx = 1634 - 1628 = 6
+dy =   27 -   27 = 0
+```
+
+阴影窗口不是以菜单为中心，而是和菜单顶部对齐：左边多 6px、右边多 6px、
+顶部 0px、底部多 12px。它挖空边缘最内一圈像素是 Wine 画的不透明带；菜单
+只盖住上面一部分，底部约 4px 的内圈就露出来，看起来像菜单自带的黑边。
+
+**为什么不能直接套主窗口的 ring 逻辑**：`ring_candidate_ok()` 假设阴影在
+owner 四周对称外扩，`glue_ring()` 还会把阴影强行移到 `main - pad`。菜单阴影
+是顶部对齐的，套过去会把阴影整体上移，顶部反而多出一圈，不能复用。
+
+**解法**：`wecom-x11-fix` 1.0.0-24 起单独跟踪 `WM_NAME=menu` 的企业微信菜单：
+
+- 菜单必须是 `wxwork.exe`、`depth=24`、当前可见，名字大小写不敏感等于
+  `menu`；
+- 阴影必须是同 PID、`depth=32`、`WM_TRANSIENT_FOR` 指向菜单、几何完全包含
+  菜单且四边 margin 不超过 80px；
+- 保存阴影 client 和 WM frame 的原始 `ShapeBounding` / `ShapeInput`；
+- 用实际偏移 `dx = menu.x - shadow.x`、`dy = menu.y - shadow.y` 把菜单自身
+  的 `ShapeBounding` 从阴影形状里减掉，去掉阴影画在菜单边缘上的那一圈，
+  只裁阴影，不移动阴影窗口；
+- 只裁 shape 还不够：阴影中心列在 `y=97..100` 的 alpha 全是 0，这 4px 是
+  阴影自己的透明内圈，减 shape 只会让它继续透明，露出的其实是桌面背景。
+  因此再从菜单底边向下扫描阴影 client 的像素，数出第一行非透明阴影之前的
+  透明行数 `gap`，在 `(menu.x, menu.y + menu.h)` 建一个
+  `menu.w x gap` 的 override-redirect 填充窗，背景取菜单底边中心像素，
+  input shape 置空避免挡点击；
+- `gap` 由像素扫描得出，不写死 4px，阴影 padding 变化时仍能对齐；
+- `MapNotify` / `ConfigureNotify` / `ShapeNotify` 触发立即重扫，250ms
+  watchdog 校验；菜单关闭或守护进程退出时销毁填充窗并恢复原始 shape。
+
+**验证**：X server 屏幕外假窗口单测（menu `144x97`、shadow `156x109`、
+`dx=6,dy=0`，frame + client 两层 shape）确认裁剪后菜单中心点不在阴影
+shape 内、阴影外圈仍在，恢复后中心点重新回到 shape 内；真实托盘菜单上
+`gap=4`，填充窗几何为 `144x4 @ (menu.x, menu.y+97)`，底部 `y=124..127`
+由深色变为菜单白色，`y=128` 起仍是柔和阴影；菜单关闭后填充窗随
+`UnmapNotify` 在 10ms 内销毁，屏幕恢复原状；菜单项 hover 高亮正常。
